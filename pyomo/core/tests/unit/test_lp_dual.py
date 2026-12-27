@@ -84,6 +84,34 @@ class TestLPDual(unittest.TestCase):
 
         self.check_primal_dual_solns(m, dual)
 
+    def test_objective_offset(self):
+        # The last case checks that evaluating the dual retains Python
+        # integer arithmetic when the optimum exceeds the int64 range.
+        for sense, offset in [(minimize, 7), (maximize, -4), (minimize, 2**63 - 2)]:
+            with self.subTest(sense=sense, offset=offset):
+                m = ConcreteModel()
+                m.x = Var(domain=NonNegativeReals)
+                m.obj = Objective(expr=2 * m.x + offset, sense=sense)
+                m.c = Constraint(expr=m.x >= 3 if sense is minimize else m.x <= 3)
+                transform = TransformationFactory('core.lp_dual')
+                dual = transform.create_using(m)
+                transform.get_dual_var(dual, m.c).set_value(2)
+                self.assertEqual(value(dual.obj), 6 + offset)
+
+    def test_parameterized_objective_offset(self):
+        m = ConcreteModel()
+        m.x = Var(domain=NonNegativeReals)
+        m.b = Var(domain=Binary)
+        m.obj = Objective(expr=2 * m.x + 7 * m.b)
+        m.c = Constraint(expr=m.x >= 3)
+        transform = TransformationFactory('core.lp_dual')
+        dual = transform.create_using(m, parameterize_wrt=[m.b])
+        transform.get_dual_var(dual, m.c).set_value(2)
+        m.b.set_value(0)
+        self.assertEqual(value(dual.obj), 6)
+        m.b.set_value(1)
+        self.assertEqual(value(dual.obj), 13)
+
     def test_lp_dual(self):
         m = ConcreteModel()
         m.x = Var(domain=NonNegativeReals)
