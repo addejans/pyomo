@@ -9,6 +9,7 @@
 
 import logging
 import io
+from contextlib import ExitStack
 
 from pyomo.common.collections import ComponentMap
 from pyomo.common.config import ConfigValue
@@ -336,26 +337,34 @@ class Highs(PersistentSolverMixin, PersistentSolverUtils, PersistentSolverBase):
     def _solve(self):
         config = self._active_config
         timer = config.timer
-        options = config.solver_options
+        options = {'log_to_console': True}
+        if config.threads is not None:
+            options['threads'] = config.threads
+        if config.time_limit is not None:
+            options['time_limit'] = config.time_limit
+        if config.rel_gap is not None:
+            options['mip_rel_gap'] = config.rel_gap
+        if config.abs_gap is not None:
+            options['mip_abs_gap'] = config.abs_gap
+        options.update(config.solver_options)
         ostreams = [io.StringIO()] + config.tee
 
         # outside capture_output, so that warnings reach the logger
         if config.warmstart_discrete_vars:
             self._mipstart()
 
-        with capture_output(output=TeeStream(*ostreams), capture_fd=True):
-            self._solver_model.setOptionValue('log_to_console', True)
-
-            if config.threads is not None:
-                self._solver_model.setOptionValue('threads', config.threads)
-            if config.time_limit is not None:
-                self._solver_model.setOptionValue('time_limit', config.time_limit)
-            if config.rel_gap is not None:
-                self._solver_model.setOptionValue('mip_rel_gap', config.rel_gap)
-            if config.abs_gap is not None:
-                self._solver_model.setOptionValue('mip_abs_gap', config.abs_gap)
-
+        with (
+            capture_output(output=TeeStream(*ostreams), capture_fd=True),
+            ExitStack() as restore,
+        ):
+            # Restore each option through its setter so HiGHS also closes
+            # any log file opened for this solve.
             for key, option in options.items():
+                status, previous = self._solver_model.getOptionValue(key)
+                if status == highspy.HighsStatus.kError:
+                    # HiGHS already reported the unknown option.
+                    continue
+                restore.callback(self._solver_model.setOptionValue, key, previous)
                 self._solver_model.setOptionValue(key, option)
             timer.start('optimize')
             if (
