@@ -7,10 +7,14 @@
 # software.  This software is distributed under the 3-clause BSD License.
 # ____________________________________________________________________________________
 
+import os
+import tempfile
+
 import pyomo.common.unittest as unittest
 import pyomo.environ as pyo
 
 from pyomo.common.log import LoggingIntercept
+from pyomo.contrib.solver.common.util import NoOptimalSolutionError
 from pyomo.contrib.solver.solvers.highs import Highs
 
 opt = Highs()
@@ -20,6 +24,52 @@ if not opt.available():
 
 @unittest.pytest.mark.solver("highs")
 class TestBugs(unittest.TestCase):
+    def _binary_model(self):
+        """Return a MILP with distinct integer and LP optima."""
+        m = pyo.ConcreteModel()
+        m.x = pyo.Var(domain=pyo.Binary)
+        m.cap = pyo.Constraint(expr=2 * m.x <= 1)
+        m.obj = pyo.Objective(expr=m.x, sense=pyo.maximize)
+        return m
+
+    def test_relaxation_option_is_temporary(self):
+        m = self._binary_model()
+        solver = Highs()
+        solver.solve(m, solver_options={'solve_relaxation': True})
+        self.assertAlmostEqual(m.x.value, 0.5)
+        results = solver.solve(m)
+        self.assertAlmostEqual(m.x.value, 0)
+        self.assertAlmostEqual(results.objective_bound, 0)
+
+    def test_relaxation_config_survives_override(self):
+        m = self._binary_model()
+        solver = Highs(solver_options={'solve_relaxation': True})
+        solver.solve(m, solver_options={'solve_relaxation': False})
+        self.assertAlmostEqual(m.x.value, 0)
+        solver.solve(m)
+        self.assertAlmostEqual(m.x.value, 0.5)
+
+    def test_relaxation_option_after_exception(self):
+        m = self._binary_model()
+        m.lb = pyo.Constraint(expr=m.x >= 1)
+        solver = Highs()
+        with self.assertRaises(NoOptimalSolutionError):
+            solver.solve(m, solver_options={'solve_relaxation': True})
+        m.lb.deactivate()
+        solver.solve(m)
+        self.assertAlmostEqual(m.x.value, 0)
+
+    def test_log_file_is_temporary(self):
+        m = self._binary_model()
+        solver = Highs()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'first.log')
+            solver.solve(m, solver_options={'log_file': path})
+            size = os.path.getsize(path)
+            self.assertGreater(size, 0)
+            solver.solve(m)
+            self.assertEqual(os.path.getsize(path), size)
+
     def test_mutable_params_with_remove_cons(self):
         m = pyo.ConcreteModel()
         m.x = pyo.Var(bounds=(-10, 10))
