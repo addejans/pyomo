@@ -195,7 +195,8 @@ class LinearProgrammingDual:
             trans_info.primal_var[dual.constraints[i]] = primal
 
         dual.obj = Objective(
-            expr=sum(std_form.rhs[j] * dual.x[j] for j in dual_cols),
+            expr=sum(std_form.rhs[j] * dual.x[j] for j in dual_cols)
+            + std_form.c_offset.item(0),
             sense=-primal_sense,
         )
 
